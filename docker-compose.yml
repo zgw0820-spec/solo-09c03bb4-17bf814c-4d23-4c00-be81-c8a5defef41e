@@ -1,0 +1,28 @@
+services:
+  evpn-drill:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: evpn-mac-break-drill:latest
+    container_name: evpn-drill
+    # 单进程演练服务：固定 1 个副本、1 个 uvicorn worker，内存状态才唯一
+    ports:
+      - "8000:8000"
+    environment:
+      SEED_ON_START: "1"
+      SEED_FILE: /app/data/evpn_seed.json
+    volumes:
+      # 只读挂载样例数据，改 seed 后 restart 即可，无需重新 build
+      - ./data:/app/data:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+    init: true
+    restart: "no"

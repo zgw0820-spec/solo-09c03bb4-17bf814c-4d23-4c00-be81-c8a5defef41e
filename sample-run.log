@@ -1,0 +1,684 @@
+等待服务就绪 http://127.0.0.1:8000/healthz ...
+{
+  "status": "ok",
+  "state_version": "1"
+}
+
+======================================================================
+## 0. 复位到内置演练数据（撤回前状态）
+curl -X POST "http://127.0.0.1:8000/api/v1/admin/reset?seed=default"
+----------------------------------------------------------------------
+HTTP 200
+{
+  "reset": "default-seed",
+  "seed_file": "/workspace/data/evpn_seed.json",
+  "mode": "replace",
+  "source": "remote-switch-dcgw01",
+  "state_version": 1,
+  "received": {
+    "vteps": 3,
+    "type1_total": 9,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8
+  },
+  "upserted": {
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8
+  },
+  "totals": {
+    "vteps": 3,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8,
+    "withdrawals": 0
+  }
+}
+
+======================================================================
+## 1. 状态概览 / 计数
+curl -X GET "http://127.0.0.1:8000/api/v1/meta"
+----------------------------------------------------------------------
+HTTP 200
+{
+  "service": "evpn-mac-break-drill",
+  "state_version": 1,
+  "source": "remote-switch-dcgw01",
+  "loaded_at": "2026-11-26T04:20:08.133971+00:00",
+  "counts": {
+    "vteps": 3,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8,
+    "withdrawals": 0
+  }
+}
+
+======================================================================
+## 2. 【撤回前】按 VNI+MAC 整批查下一跳（同一 state_version）
+curl -X POST "http://127.0.0.1:8000/api/v1/next-hops/query" -H 'Content-Type: application/json' -d '{
+  "queries": [
+    {"vni": 10100, "mac": "02:00:00:00:01:01"},
+    {"vni": 10100, "mac": "02:00:00:00:01:02"},
+    {"vni": 10100, "mac": "02:00:00:00:01:03"},
+    {"vni": 10200, "mac": "02:00:00:00:02:01"},
+    {"vni": 10200, "mac": "02:00:00:00:02:02"}
+  ]
+}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 1,
+  "snapshot_consistent": true,
+  "query_count": 5,
+  "results": [
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:01",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:02",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf2",
+        "address": "198.51.100.12",
+        "name": "dc-leaf-02"
+      },
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:03",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "mac": "02:00:00:00:02:01",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "mac": "02:00:00:00:02:02",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+## 3. 单个查询（点分 MAC 0200.0000.0102 也能识别）
+curl -X GET "http://127.0.0.1:8000/api/v1/next-hops?vni=10100&mac=0200.0000.0102"
+----------------------------------------------------------------------
+HTTP 200
+{
+  "vni": 10100,
+  "mac": "02:00:00:00:01:02",
+  "found": true,
+  "status": "reachable",
+  "esi": "00:11:11:11:11:11:11:11:11:01",
+  "origin_vtep": {
+    "id": "leaf2",
+    "address": "198.51.100.12",
+    "name": "dc-leaf-02"
+  },
+  "next_hop_count": 2,
+  "next_hop_vteps": [
+    {
+      "id": "leaf1",
+      "address": "198.51.100.11",
+      "name": "dc-leaf-01"
+    },
+    {
+      "id": "leaf2",
+      "address": "198.51.100.12",
+      "name": "dc-leaf-02"
+    }
+  ]
+}
+
+======================================================================
+## 4. 撤回预演 dry_run（只算影响，不改状态）
+curl -X POST "http://127.0.0.1:8000/api/v1/withdrawals/segment" -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1","dry_run":true}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "kind": "segment_withdrawal",
+  "esi": "00:11:11:11:11:11:11:11:11:01",
+  "vtep": {
+    "id": "leaf1",
+    "address": "198.51.100.11",
+    "name": "dc-leaf-01"
+  },
+  "dry_run": true,
+  "would_change": true,
+  "changed": false,
+  "duplicate": false,
+  "state_version": 1,
+  "totals": {
+    "vnis_in_scope": 3,
+    "vnis_with_lost_macs": 2,
+    "lost_next_hop_macs": 5,
+    "now_without_next_hop_macs": 2
+  },
+  "per_vni": [
+    {
+      "vni": 10100,
+      "macs_total_in_esi": 3,
+      "vtep_was_next_hop": true,
+      "lost_next_hop_macs": 3,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ],
+      "next_hops_if_withdrawn": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "macs_total_in_esi": 2,
+      "vtep_was_next_hop": true,
+      "lost_next_hop_macs": 2,
+      "now_without_next_hop_macs": 2,
+      "next_hops_after": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        }
+      ],
+      "next_hops_if_withdrawn": []
+    },
+    {
+      "vni": 10300,
+      "macs_total_in_esi": 1,
+      "vtep_was_next_hop": false,
+      "lost_next_hop_macs": 0,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": []
+    }
+  ],
+  "work": {
+    "mac_records_scanned": 0
+  }
+}
+
+======================================================================
+## 5. 【撤回】leaf1 在 ES1 的段级 Type-1，逐 VNI 报影响
+curl -X POST "http://127.0.0.1:8000/api/v1/withdrawals/segment" -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1"}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "kind": "segment_withdrawal",
+  "esi": "00:11:11:11:11:11:11:11:11:01",
+  "vtep": {
+    "id": "leaf1",
+    "address": "198.51.100.11",
+    "name": "dc-leaf-01"
+  },
+  "dry_run": false,
+  "changed": true,
+  "duplicate": false,
+  "state_version": 2,
+  "withdrawal_id": 1,
+  "withdrawn_at": "2026-11-26T04:20:08.359633+00:00",
+  "totals": {
+    "vnis_in_scope": 3,
+    "vnis_with_lost_macs": 2,
+    "lost_next_hop_macs": 5,
+    "now_without_next_hop_macs": 2
+  },
+  "per_vni": [
+    {
+      "vni": 10100,
+      "macs_total_in_esi": 3,
+      "vtep_was_next_hop": true,
+      "lost_next_hop_macs": 3,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "macs_total_in_esi": 2,
+      "vtep_was_next_hop": true,
+      "lost_next_hop_macs": 2,
+      "now_without_next_hop_macs": 2,
+      "next_hops_after": []
+    },
+    {
+      "vni": 10300,
+      "macs_total_in_esi": 1,
+      "vtep_was_next_hop": false,
+      "lost_next_hop_macs": 0,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": []
+    }
+  ],
+  "work": {
+    "mac_records_scanned": 0
+  }
+}
+
+======================================================================
+## 6. 【撤回后】同一批查询：10100 剩 leaf2；10200 已无下一跳
+curl -X POST "http://127.0.0.1:8000/api/v1/next-hops/query" -H 'Content-Type: application/json' -d '{
+  "queries": [
+    {"vni": 10100, "mac": "02:00:00:00:01:01"},
+    {"vni": 10100, "mac": "02:00:00:00:01:02"},
+    {"vni": 10100, "mac": "02:00:00:00:01:03"},
+    {"vni": 10200, "mac": "02:00:00:00:02:01"},
+    {"vni": 10200, "mac": "02:00:00:00:02:02"}
+  ]
+}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 2,
+  "snapshot_consistent": true,
+  "query_count": 5,
+  "results": [
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:01",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:02",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf2",
+        "address": "198.51.100.12",
+        "name": "dc-leaf-02"
+      },
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:03",
+      "found": true,
+      "status": "reachable",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "mac": "02:00:00:00:02:01",
+      "found": true,
+      "status": "no_next_hop",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    },
+    {
+      "vni": 10200,
+      "mac": "02:00:00:00:02:02",
+      "found": true,
+      "status": "no_next_hop",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "origin_vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    }
+  ]
+}
+
+======================================================================
+## 7. 【重复撤回】必须 changed=false 且计数全 0、版本不变
+curl -X POST "http://127.0.0.1:8000/api/v1/withdrawals/segment" -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1"}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "kind": "segment_withdrawal",
+  "esi": "00:11:11:11:11:11:11:11:11:01",
+  "vtep": {
+    "id": "leaf1",
+    "address": "198.51.100.11",
+    "name": "dc-leaf-01"
+  },
+  "dry_run": false,
+  "changed": false,
+  "duplicate": true,
+  "message": "该段级通告此前已撤回，重复撤回不产生变化",
+  "state_version": 2,
+  "totals": {
+    "vnis_in_scope": 3,
+    "vnis_with_lost_macs": 0,
+    "lost_next_hop_macs": 0,
+    "now_without_next_hop_macs": 0
+  },
+  "per_vni": [
+    {
+      "vni": 10100,
+      "macs_total_in_esi": 3,
+      "vtep_was_next_hop": false,
+      "lost_next_hop_macs": 0,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "macs_total_in_esi": 2,
+      "vtep_was_next_hop": false,
+      "lost_next_hop_macs": 0,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": []
+    },
+    {
+      "vni": 10300,
+      "macs_total_in_esi": 1,
+      "vtep_was_next_hop": false,
+      "lost_next_hop_macs": 0,
+      "now_without_next_hop_macs": 0,
+      "next_hops_after": []
+    }
+  ],
+  "work": {
+    "mac_records_scanned": 0
+  }
+}
+
+======================================================================
+## 8. VNI 汇总（当前无下一跳 MAC 数）
+curl -X GET "http://127.0.0.1:8000/api/v1/vnis/summary"
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 2,
+  "vnis": [
+    {
+      "vni": 10100,
+      "macs_total": 5,
+      "without_next_hop_macs": 0,
+      "esi_groups": 2,
+      "groups": [
+        {
+          "esi": "00:11:11:11:11:11:11:11:11:01",
+          "macs": 3,
+          "next_hop_count": 1,
+          "next_hop_vteps": [
+            {
+              "id": "leaf2",
+              "address": "198.51.100.12",
+              "name": "dc-leaf-02"
+            }
+          ],
+          "without_next_hop_macs": 0
+        },
+        {
+          "esi": "00:22:22:22:22:22:22:22:22:02",
+          "macs": 2,
+          "next_hop_count": 2,
+          "next_hop_vteps": [
+            {
+              "id": "leaf2",
+              "address": "198.51.100.12",
+              "name": "dc-leaf-02"
+            },
+            {
+              "id": "leaf3",
+              "address": "198.51.100.13",
+              "name": "dc-leaf-03"
+            }
+          ],
+          "without_next_hop_macs": 0
+        }
+      ]
+    },
+    {
+      "vni": 10200,
+      "macs_total": 2,
+      "without_next_hop_macs": 2,
+      "esi_groups": 1,
+      "groups": [
+        {
+          "esi": "00:11:11:11:11:11:11:11:11:01",
+          "macs": 2,
+          "next_hop_count": 0,
+          "next_hop_vteps": [],
+          "without_next_hop_macs": 2
+        }
+      ]
+    },
+    {
+      "vni": 10300,
+      "macs_total": 1,
+      "without_next_hop_macs": 1,
+      "esi_groups": 1,
+      "groups": [
+        {
+          "esi": "00:11:11:11:11:11:11:11:11:01",
+          "macs": 1,
+          "next_hop_count": 0,
+          "next_hop_vteps": [],
+          "without_next_hop_macs": 1
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+## 9. 撤回审计（只有一次真实撤回）
+curl -X GET "http://127.0.0.1:8000/api/v1/withdrawals"
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 2,
+  "count": 1,
+  "withdrawals": [
+    {
+      "withdrawal_id": 1,
+      "kind": "segment",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "vtep": {
+        "id": "leaf1",
+        "address": "198.51.100.11",
+        "name": "dc-leaf-01"
+      },
+      "withdrawn_at": "2026-11-26T04:20:08.359633+00:00",
+      "state_version": 2,
+      "totals": {
+        "vnis_in_scope": 3,
+        "vnis_with_lost_macs": 2,
+        "lost_next_hop_macs": 5,
+        "now_without_next_hop_macs": 2
+      },
+      "per_vni": [
+        {
+          "vni": 10100,
+          "macs_total_in_esi": 3,
+          "vtep_was_next_hop": true,
+          "lost_next_hop_macs": 3,
+          "now_without_next_hop_macs": 0,
+          "next_hops_after": [
+            {
+              "id": "leaf2",
+              "address": "198.51.100.12",
+              "name": "dc-leaf-02"
+            }
+          ]
+        },
+        {
+          "vni": 10200,
+          "macs_total_in_esi": 2,
+          "vtep_was_next_hop": true,
+          "lost_next_hop_macs": 2,
+          "now_without_next_hop_macs": 2,
+          "next_hops_after": []
+        },
+        {
+          "vni": 10300,
+          "macs_total_in_esi": 1,
+          "vtep_was_next_hop": false,
+          "lost_next_hop_macs": 0,
+          "now_without_next_hop_macs": 0,
+          "next_hops_after": []
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+完成。当前服务停留在 leaf1/ES1 段级通告已撤回的状态。
+可继续手工试跑，或执行：
+  curl -X POST 'http://127.0.0.1:8000/api/v1/withdrawals/segment/restore' \
+       -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1"}'
+或重新执行本脚本 / POST /api/v1/admin/reset?seed=default 回到起点。

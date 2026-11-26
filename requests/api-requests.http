@@ -1,0 +1,114 @@
+### EVPN MAC 断路演练 —— 撤回前后可直接试跑的请求
+### VS Code(REST Client) / JetBrains HTTP Client 可直接逐个发送
+### 命令行一键版： ../scripts/try_requests.sh
+
+@baseUrl = http://localhost:8000
+@esi = 00:11:11:11:11:11:11:11:11:01
+
+### 健康检查
+GET {{baseUrl}}/healthz
+
+### 0. 复位到内置种子数据（撤回前起点；可反复调用）
+POST {{baseUrl}}/api/v1/admin/reset?seed=default
+
+### 1. 状态概览
+GET {{baseUrl}}/api/v1/meta
+
+### 2. 【撤回前】整批查下一跳 —— 整批读同一生效状态
+### 预期：10100/ES1 的三个 MAC 都是 [leaf1, leaf2]（即使 .02 由 leaf2 发布）；
+###       10200 的两个 MAC 只有 [leaf1]（leaf2 缺 VNI 级 Type-1）
+POST {{baseUrl}}/api/v1/next-hops/query
+Content-Type: application/json
+
+{
+  "queries": [
+    { "vni": 10100, "mac": "02:00:00:00:01:01" },
+    { "vni": 10100, "mac": "02:00:00:00:01:02" },
+    { "vni": 10100, "mac": "02:00:00:00:01:03" },
+    { "vni": 10200, "mac": "02:00:00:00:02:01" },
+    { "vni": 10200, "mac": "02:00:00:00:02:02" }
+  ]
+}
+
+### 2b. 同一 VNI + MAC 列表的简写形式
+POST {{baseUrl}}/api/v1/next-hops/query
+Content-Type: application/json
+
+{
+  "vni": 10100,
+  "macs": ["02:00:00:00:01:01", "02:00:00:00:01:02", "02:00:00:00:01:03"]
+}
+
+### 3. 单个查询（MAC 支持冒号/横杠/Cisco 点分/无分隔写法）
+GET {{baseUrl}}/api/v1/next-hops?vni=10100&mac=0200.0000.0102
+
+### 4. 撤回预演（不改变状态）：预期 lost=5, no_next_hop=2
+POST {{baseUrl}}/api/v1/withdrawals/segment
+Content-Type: application/json
+
+{ "esi": "{{esi}}", "vtep": "leaf1", "dry_run": true }
+
+### 5. 【撤回】leaf1 在 ES1 的段级 Type-1（Type-2 保留）
+### 预期逐 VNI：
+###   10100: 3 个 MAC 少一个下一跳，0 个完全断路（leaf2 仍合格）
+###   10200: 2 个 MAC 少一个下一跳，2 个完全断路（leaf2 缺 VNI 级 T1）
+###   10300: 0（撤回前就已无下一跳，不计入本次新增损失）
+POST {{baseUrl}}/api/v1/withdrawals/segment
+Content-Type: application/json
+
+{ "esi": "{{esi}}", "vtep": "leaf1" }
+
+### 6. 【撤回后】重发第 2 步同一批请求
+### 预期：10100 -> [leaf2]；10200 -> [] 且 status=no_next_hop；state_version=2
+POST {{baseUrl}}/api/v1/next-hops/query
+Content-Type: application/json
+
+{
+  "queries": [
+    { "vni": 10100, "mac": "02:00:00:00:01:01" },
+    { "vni": 10100, "mac": "02:00:00:00:01:02" },
+    { "vni": 10100, "mac": "02:00:00:00:01:03" },
+    { "vni": 10200, "mac": "02:00:00:00:02:01" },
+    { "vni": 10200, "mac": "02:00:00:00:02:02" }
+  ]
+}
+
+### 7. 【重复撤回】changed=false, duplicate=true, 全部计数为 0, 版本仍为 2
+POST {{baseUrl}}/api/v1/withdrawals/segment
+Content-Type: application/json
+
+{ "esi": "{{esi}}", "vtep": "198.51.100.11" }
+
+### 8. VNI 汇总：当前断路 MAC
+GET {{baseUrl}}/api/v1/vnis/summary
+
+### 9. 全部 MAC 及当前下一跳（可加 ?vni=10100）
+GET {{baseUrl}}/api/v1/macs
+
+### 10. 撤回审计
+GET {{baseUrl}}/api/v1/withdrawals
+
+### 11. 恢复段级通告（演练复位的另一种方式）
+POST {{baseUrl}}/api/v1/withdrawals/segment/restore
+Content-Type: application/json
+
+{ "esi": "{{esi}}", "vtep": "leaf1" }
+
+### 12. 导入自定义通告（merge；同一 VNI+MAC 给不同 ESI 会收到 409）
+POST {{baseUrl}}/api/v1/advertisements/import
+Content-Type: application/json
+
+{
+  "source": "my-own-observation",
+  "mode": "merge",
+  "vteps": [
+    { "id": "leaf4", "address": "198.51.100.14" }
+  ],
+  "type1_ethernet_ad": [
+    { "esi": "00:33:33:33:33:33:33:33:33:03", "vtep": "leaf4", "level": "segment" },
+    { "esi": "00:33:33:33:33:33:33:33:33:03", "vtep": "leaf4", "level": "vni", "vni": 10400 }
+  ],
+  "type2_mac": [
+    { "vni": 10400, "mac": "02:00:00:00:05:01", "esi": "00:33:33:33:33:33:33:33:33:03", "vtep": "leaf4" }
+  ]
+}
