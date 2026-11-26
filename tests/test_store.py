@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from app.norm import normalize_esi, normalize_mac
+from app.norm import normalize_esi, normalize_ipv4, normalize_mac
 from app.store import NotFoundError
 
 from .conftest import (
@@ -45,6 +45,14 @@ def test_normalize_esi_variants():
     assert normalize_esi("00-11-11-11-11-11-11-11-11-01") == esi
     with pytest.raises(ValueError):
         normalize_esi("00:11")
+
+
+def test_normalize_ipv4_strict_v4_only():
+    assert normalize_ipv4("10.0.0.1") == "10.0.0.1"
+    assert normalize_ipv4("  192.168.1.10  ") == "192.168.1.10"
+    for bad in ("not-an-ip", "10.0.0", "10.0.0.256", "2001:db8::1", "10.00.0.1"):
+        with pytest.raises(ValueError):
+            normalize_ipv4(bad)
 
 
 # ------------------------------------------------------------ baseline NH

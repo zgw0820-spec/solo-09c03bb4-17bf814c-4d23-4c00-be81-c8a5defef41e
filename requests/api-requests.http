@@ -1,4 +1,4 @@
-### EVPN MAC 断路演练 —— 撤回前后可直接试跑的请求
+### EVPN MAC 断路 / 代理 ARP 演练 —— 撤回前后可直接试跑的请求
 ### VS Code(REST Client) / JetBrains HTTP Client 可直接逐个发送
 ### 命令行一键版： ../scripts/try_requests.sh
 
@@ -11,7 +11,7 @@ GET {{baseUrl}}/healthz
 ### 0. 复位到内置种子数据（撤回前起点；可反复调用）
 POST {{baseUrl}}/api/v1/admin/reset?seed=default
 
-### 1. 状态概览
+### 1. 状态概览（counts 含 ipv4_bindings）
 GET {{baseUrl}}/api/v1/meta
 
 ### 2. 【撤回前】整批查下一跳 —— 整批读同一生效状态
@@ -42,13 +42,140 @@ Content-Type: application/json
 ### 3. 单个查询（MAC 支持冒号/横杠/Cisco 点分/无分隔写法）
 GET {{baseUrl}}/api/v1/next-hops?vni=10100&mac=0200.0000.0102
 
-### 4. 撤回预演（不改变状态）：预期 lost=5, no_next_hop=2
+### 4. 【代理 ARP·撤回前】按 VNI 批查目标 IPv4（整批同一 state_version）
+### 预期：
+###   10.1.1.10 / 10.1.1.11 -> proxy_reply（唯一声明 + 有效下一跳，返回 MAC）
+###   10.99.99.99           -> flood / no_binding（无任何 Type-2 声明）
+###   10.3.3.10             -> flood / no_valid_next_hop（10300 无 VNI 级 Type-1）
+###   10.2.2.10             -> proxy_reply（10200 仅 leaf1 一个下一跳）
+POST {{baseUrl}}/api/v1/proxy-arp/query
+Content-Type: application/json
+
+{
+  "queries": [
+    { "vni": 10100, "address": "10.1.1.10" },
+    { "vni": 10100, "address": "10.1.1.11" },
+    { "vni": 10100, "address": "10.99.99.99" },
+    { "vni": 10300, "address": "10.3.3.10" },
+    { "vni": 10200, "address": "10.2.2.10" }
+  ]
+}
+
+### 4b. 代理 ARP 简写：{vni, ips:[...]}（addresses/targets 也是合法别名）
+POST {{baseUrl}}/api/v1/proxy-arp/query
+Content-Type: application/json
+
+{
+  "vni": 10100,
+  "ips": ["10.1.1.10", "10.1.1.20", "10.1.1.21"]
+}
+
+### 5. 【制造地址冲突】merge 一条 Type-2：让 02:..:01:03 也声明 10.1.1.10
+### 同一 VNI 内同一 IPv4 被两个 MAC 声明；导入允许（冲突是可观测的运行状态）
+POST {{baseUrl}}/api/v1/advertisements/import
+Content-Type: application/json
+
+{
+  "mode": "merge",
+  "type2_mac": [
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:03",
+      "esi": "{{esi}}",
+      "vtep": "leaf1",
+      "ipv4": "10.1.1.10"
+    }
+  ]
+}
+
+### 5b. 冲突地址的代理 ARP -> flood / duplicate_mac_claims（claim_count=2）
+### 即使两个声明里只有一个当前可达，也不得代答
+POST {{baseUrl}}/api/v1/proxy-arp/query
+Content-Type: application/json
+
+{
+  "queries": [ { "vni": 10100, "address": "10.1.1.10" } ]
+}
+
+### 6. 【冲突解除】把抢占声明改到 10.1.1.30（merge 按导入顺序更新绑定）
+POST {{baseUrl}}/api/v1/advertisements/import
+Content-Type: application/json
+
+{
+  "mode": "merge",
+  "type2_mac": [
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:03",
+      "esi": "{{esi}}",
+      "vtep": "leaf1",
+      "ipv4": "10.1.1.30"
+    }
+  ]
+}
+
+### 6b. 解除后复核：两个地址都恢复 proxy_reply
+POST {{baseUrl}}/api/v1/proxy-arp/query
+Content-Type: application/json
+
+{
+  "queries": [
+    { "vni": 10100, "address": "10.1.1.10" },
+    { "vni": 10100, "address": "10.1.1.30" }
+  ]
+}
+
+### 6c. merge 省略 ipv4 字段 -> 沿用旧绑定（10.1.1.30 不变）
+POST {{baseUrl}}/api/v1/advertisements/import
+Content-Type: application/json
+
+{
+  "mode": "merge",
+  "type2_mac": [
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:03",
+      "esi": "{{esi}}",
+      "vtep": "leaf1"
+    }
+  ]
+}
+
+### 6d. 显式 ipv4: null -> 清除该 MAC 的 IPv4 绑定
+POST {{baseUrl}}/api/v1/advertisements/import
+Content-Type: application/json
+
+{
+  "mode": "merge",
+  "type2_mac": [
+    {
+      "vni": 10100,
+      "mac": "02:00:00:00:01:03",
+      "esi": "{{esi}}",
+      "vtep": "leaf1",
+      "ipv4": null
+    }
+  ]
+}
+
+### 6e. 清除后复核：10.1.1.30 无绑定 flood；10.1.1.10 仍可代答
+POST {{baseUrl}}/api/v1/proxy-arp/query
+Content-Type: application/json
+
+{
+  "queries": [
+    { "vni": 10100, "address": "10.1.1.30" },
+    { "vni": 10100, "address": "10.1.1.10" }
+  ]
+}
+
+### 7. 撤回预演（不改变状态）：预期 lost=5, no_next_hop=2
 POST {{baseUrl}}/api/v1/withdrawals/segment
 Content-Type: application/json
 
 { "esi": "{{esi}}", "vtep": "leaf1", "dry_run": true }
 
-### 5. 【撤回】leaf1 在 ES1 的段级 Type-1（Type-2 保留）
+### 8. 【撤回】leaf1 在 ES1 的段级 Type-1（Type-2 与 IPv4 绑定保留）
 ### 预期逐 VNI：
 ###   10100: 3 个 MAC 少一个下一跳，0 个完全断路（leaf2 仍合格）
 ###   10200: 2 个 MAC 少一个下一跳，2 个完全断路（leaf2 缺 VNI 级 T1）
@@ -58,8 +185,8 @@ Content-Type: application/json
 
 { "esi": "{{esi}}", "vtep": "leaf1" }
 
-### 6. 【撤回后】重发第 2 步同一批请求
-### 预期：10100 -> [leaf2]；10200 -> [] 且 status=no_next_hop；state_version=2
+### 9. 【撤回后】重发第 2 步同一批下一跳请求
+### 预期：10100 -> [leaf2]；10200 -> [] 且 status=no_next_hop；state_version 前进
 POST {{baseUrl}}/api/v1/next-hops/query
 Content-Type: application/json
 
@@ -73,34 +200,51 @@ Content-Type: application/json
   ]
 }
 
-### 7. 【重复撤回】changed=false, duplicate=true, 全部计数为 0, 版本仍为 2
+### 10. 【代理 ARP·最后一个下一跳撤回】
+### 10200 撤回前只有 leaf1 一个合格下一跳，撤回后：
+###   10.2.2.10 / 10.2.2.99 -> flood / no_valid_next_hop（绑定仍在，不能代答）
+### 10100 的 10.1.1.10 仍由 leaf2 代答；10300 维持 no_valid_next_hop
+POST {{baseUrl}}/api/v1/proxy-arp/query
+Content-Type: application/json
+
+{
+  "queries": [
+    { "vni": 10200, "address": "10.2.2.10" },
+    { "vni": 10200, "address": "10.2.2.99" },
+    { "vni": 10100, "address": "10.1.1.10" },
+    { "vni": 10300, "address": "10.3.3.10" }
+  ]
+}
+
+### 11. 【重复撤回】changed=false, duplicate=true, 全部计数为 0, 版本不变
 POST {{baseUrl}}/api/v1/withdrawals/segment
 Content-Type: application/json
 
 { "esi": "{{esi}}", "vtep": "198.51.100.11" }
 
-### 8. VNI 汇总：当前断路 MAC
+### 12. VNI 汇总：当前断路 MAC
 GET {{baseUrl}}/api/v1/vnis/summary
 
-### 9. 全部 MAC 及当前下一跳（可加 ?vni=10100）
+### 13. 全部 MAC 及当前下一跳（含 ipv4 字段；可加 ?vni=10100）
 GET {{baseUrl}}/api/v1/macs
 
-### 10. 撤回审计
+### 14. 撤回审计
 GET {{baseUrl}}/api/v1/withdrawals
 
-### 11. 恢复段级通告（演练复位的另一种方式）
+### 15. 恢复段级通告（演练复位的另一种方式）
 POST {{baseUrl}}/api/v1/withdrawals/segment/restore
 Content-Type: application/json
 
 { "esi": "{{esi}}", "vtep": "leaf1" }
 
-### 12. 导入自定义通告（merge；同一 VNI+MAC 给不同 ESI 会收到 409）
+### 16. 整表替换（replace）：只采用新表绑定，新表没给 ipv4 的 MAC 替换后无绑定
+### 若批次内含 ESI 冲突会 409 整批拒收，旧表绑定与旧代答判定原样保留
 POST {{baseUrl}}/api/v1/advertisements/import
 Content-Type: application/json
 
 {
   "source": "my-own-observation",
-  "mode": "merge",
+  "mode": "replace",
   "vteps": [
     { "id": "leaf4", "address": "198.51.100.14" }
   ],
@@ -109,6 +253,7 @@ Content-Type: application/json
     { "esi": "00:33:33:33:33:33:33:33:33:03", "vtep": "leaf4", "level": "vni", "vni": 10400 }
   ],
   "type2_mac": [
-    { "vni": 10400, "mac": "02:00:00:00:05:01", "esi": "00:33:33:33:33:33:33:33:33:03", "vtep": "leaf4" }
+    { "vni": 10400, "mac": "02:00:00:00:05:01",
+      "esi": "00:33:33:33:33:33:33:33:33:03", "vtep": "leaf4", "ipv4": "10.4.4.10" }
   ]
 }

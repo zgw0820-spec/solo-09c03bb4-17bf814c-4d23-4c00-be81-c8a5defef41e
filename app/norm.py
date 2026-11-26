@@ -80,3 +80,19 @@ def normalize_ip(value: object) -> str:
         return ipaddress.ip_address(raw).compressed
     except ValueError as exc:
         raise NormalizeError(f"非法 IP 地址: {value!r}") from exc
+
+
+def normalize_ipv4(value: object) -> str:
+    """规范代理 ARP 目标 / Type-2 携带的终端 IPv4 地址。
+
+    只接受 IPv4；EVPN Type-2 的 IPv6 部分不在本演练范围，显式拒收。
+    返回规范点分字符串（例如把 ``10.00.0.1`` 归一为 ``10.0.0.1``）。
+    """
+    if not isinstance(value, str):
+        raise NormalizeError(f"IPv4 地址必须是字符串，收到 {type(value).__name__}")
+    raw = value.strip()
+    try:
+        addr = ipaddress.IPv4Address(raw)
+    except ValueError as exc:
+        raise NormalizeError(f"非法 IPv4 地址（不支持 IPv6）: {value!r}") from exc
+    return str(addr)

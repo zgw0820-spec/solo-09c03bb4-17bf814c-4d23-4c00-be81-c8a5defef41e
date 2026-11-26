@@ -2,15 +2,23 @@
 
 关键不变量
 ----------
-1. 每个 ``(VNI, MAC)`` 的 Type-2 唯一给出一个归属 ESI。
+1. 每个 ``(VNI, MAC)`` 的 Type-2 唯一给出一个归属 ESI；同一条 Type-2 最多
+   携带一个终端 IPv4 地址（``ipv4``）。
 2. MAC 的下一跳集合只取决于 ``(ESI, VNI)``：VTEP 必须同时持有
    - 该 ESI 的**段级** Type-1（per-ES），以及
    - 该 ESI 在该 VNI 的 **VNI 级** Type-1（per-EVI）。
    Type-2 的发布者身份不带来额外豁免，同段所有满足条件的 VTEP 都是
    all-active 下一跳。
 3. 撤回某 VTEP 在某 ESI 的段级 Type-1 时，只维护/读取聚合索引与
-   ``(VNI, ESI) -> MAC 计数``，**不遍历任何 MAC 明细**。
-4. 所有读写都在同一把 RLock 内完成；版本号在每次生效变更后单调 +1，
+   ``(VNI, ESI) -> MAC 计数``，**不遍历任何 MAC 明细，也不扫描 IPv4 绑定表**。
+4. IPv4 绑定派生索引 ``ip_bindings: (vni, ipv4) -> set[mac]`` 只在
+   导入/重置（提交阶段）时随明细重建；代理 ARP 批查只按目标地址做精确
+   字典查找，不扫表。同一 VNI 内同一 IPv4 被多个 MAC 声明视为地址冲突，
+   即使只有一个 MAC 当前可达，也不允许代答、必须泛洪。
+5. merge 导入按原导入顺序逐条更新：省略 ``ipv4`` 沿用旧绑定，显式地址
+   更新绑定，显式 ``null`` 清除绑定；replace 只采用新表绑定。任一校验
+   失败整批拒收，旧表（含旧判定）原样保留。
+6. 所有读写都在同一把 RLock 内完成；版本号在每次生效变更后单调 +1，
    整批查询在一个临界区内取同一版本，保证批内状态一致。
 """
 from __future__ import annotations
@@ -56,7 +64,7 @@ class EvpnStore:
         self.seg_t1: dict[tuple[str, str], dict[str, Any]] = {}
         self.vni_t1: dict[tuple[str, int, str], dict[str, Any]] = {}
 
-        # Type-2 MAC 明细：(vni, mac) -> {esi, origin_vtep, ...}
+        # Type-2 MAC 明细：(vni, mac) -> {esi, origin_vtep, ipv4, ...}
         self.macs: dict[tuple[int, str], dict[str, Any]] = {}
 
         # ---- 派生索引（导入/重置时重建，撤回时增量维护） ----
@@ -68,6 +76,8 @@ class EvpnStore:
         self.vnis_for_vtep_esi: dict[tuple[str, str], set[int]] = {}
         # esi -> 出现过的 VNI（MAC 归属或 VNI 级 Type-1）
         self.vnis_by_esi: dict[str, set[int]] = {}
+        # (vni, ipv4) -> 声明该地址的 MAC 集合（一个以上即地址冲突）
+        self.ip_bindings: dict[tuple[int, str], set[str]] = {}
 
         self.withdrawals: list[dict[str, Any]] = []
         self.version: int = 0
@@ -142,6 +152,7 @@ class EvpnStore:
                     "type1_segment": len(self.seg_t1),
                     "type1_vni": len(self.vni_t1),
                     "type2_mac": len(self.macs),
+                    "ipv4_bindings": sum(len(macs) for macs in self.ip_bindings.values()),
                     "withdrawals": len(self.withdrawals),
                 },
             }
@@ -186,8 +197,11 @@ class EvpnStore:
                     resolved_t1.append(("vni", r.esi, r.vni, addr, r))
 
             errors: list[dict[str, Any]] = []
+            # 阶段 1 只做 ESI 不变量校验；IPv4 多 MAC 声明不是导入错误，
+            # 而是保留为“地址冲突”状态，由代理 ARP 查询判泛洪。
             pending_mac_esi: dict[tuple[int, str], str] = {}
-            resolved_t2: list[tuple[int, str, str, str]] = []
+            # 提交用的 Type-2 明细（按原导入顺序），含 merge 后的有效 ipv4
+            resolved_t2: list[tuple[int, str, str, str, Optional[str]]] = []
             for r in batch.type2:
                 addr = self._resolve_ref(r.vtep, pending_aliases)
                 key = (r.vni, r.mac)
@@ -214,7 +228,19 @@ class EvpnStore:
                             }
                         )
                 pending_mac_esi.setdefault(key, r.esi)
-                resolved_t2.append((r.vni, r.mac, r.esi, addr))
+
+                # 计算本条记录生效后的 IPv4 绑定
+                if batch.mode == "replace":
+                    # 整表替换只采用新表：未带 ipv4 即无绑定
+                    effective_ipv4: Optional[str] = r.ipv4
+                elif r.ipv4_field_present:
+                    # merge：显式地址 -> 更新；显式 null -> 清除
+                    effective_ipv4 = r.ipv4
+                else:
+                    # merge：省略 ipv4 -> 沿用旧绑定
+                    old = self.macs.get(key)
+                    effective_ipv4 = old.get("ipv4") if old is not None else None
+                resolved_t2.append((r.vni, r.mac, r.esi, addr, effective_ipv4))
 
             if errors:
                 raise ConflictError(errors)
@@ -269,12 +295,21 @@ class EvpnStore:
                             rec["reactivated_at"] = now
                         vni_upserted += 1
 
-            for vni, mac, esi, addr in resolved_t2:
+            t2_upserted = t2_ipv4_set = t2_ipv4_cleared = 0
+            for vni, mac, esi, addr, effective_ipv4 in resolved_t2:
+                old_rec = self.macs.get((vni, mac))
+                old_ipv4 = old_rec.get("ipv4") if old_rec is not None else None
                 self.macs[(vni, mac)] = {
                     "esi": esi,
                     "origin_vtep": addr,
+                    "ipv4": effective_ipv4,
                     "updated_at": now,
                 }
+                t2_upserted += 1
+                if effective_ipv4 is not None and effective_ipv4 != old_ipv4:
+                    t2_ipv4_set += 1
+                if old_ipv4 is not None and effective_ipv4 is None:
+                    t2_ipv4_cleared += 1
 
             self.loaded_at = now
             self.version += 1
@@ -296,7 +331,9 @@ class EvpnStore:
                 "upserted": {
                     "type1_segment": seg_upserted,
                     "type1_vni": vni_upserted,
-                    "type2_mac": len(resolved_t2),
+                    "type2_mac": t2_upserted,
+                    "ipv4_bindings_added_or_changed": t2_ipv4_set,
+                    "ipv4_bindings_cleared": t2_ipv4_cleared,
                 },
                 "totals": self.meta()["counts"],
             }
@@ -305,11 +342,15 @@ class EvpnStore:
         """从明细重建计数与合格下一跳索引（导入/重置时才允许做全量计算）。"""
         mac_count: dict[tuple[int, str], int] = {}
         vnis_by_esi: dict[str, set[int]] = {}
-        for (vni, _mac), mac_rec in self.macs.items():
+        ip_bindings: dict[tuple[int, str], set[str]] = {}
+        for (vni, mac), mac_rec in self.macs.items():
             esi = mac_rec["esi"]
             ck = (vni, esi)
             mac_count[ck] = mac_count.get(ck, 0) + 1
             vnis_by_esi.setdefault(esi, set()).add(vni)
+            ipv4 = mac_rec.get("ipv4")
+            if ipv4:
+                ip_bindings.setdefault((vni, ipv4), set()).add(mac)
 
         eligible: dict[tuple[str, int], set[str]] = {}
         vnis_for_vtep_esi: dict[tuple[str, str], set[int]] = {}
@@ -326,6 +367,7 @@ class EvpnStore:
         self.eligible = eligible
         self.vnis_for_vtep_esi = vnis_for_vtep_esi
         self.vnis_by_esi = vnis_by_esi
+        self.ip_bindings = ip_bindings
 
     # ------------------------------------------------------------- withdrawal
     def _withdraw_scope_vnis(self, esi: str, addr: str) -> list[int]:
@@ -546,6 +588,7 @@ class EvpnStore:
                 "status": "unknown_mac",
                 "esi": None,
                 "origin_vtep": None,
+                "ipv4": None,
                 "next_hop_count": 0,
                 "next_hop_vteps": [],
             }
@@ -562,6 +605,7 @@ class EvpnStore:
             "status": status,
             "esi": esi,
             "origin_vtep": self._brief(t2["origin_vtep"]),
+            "ipv4": t2.get("ipv4"),
             "next_hop_count": len(hops),
             "next_hop_vteps": [self._brief(a) for a in hops],
         }
@@ -575,6 +619,89 @@ class EvpnStore:
                 "state_version": version,
                 "snapshot_consistent": True,
                 "query_count": len(results),
+                "results": results,
+            }
+
+    # ------------------------------------------------------------- proxy ARP
+    # 判定原因码（稳定字符串，供脚本/测试匹配）
+    PROXY_REASON_NO_BINDING = "no_binding"
+    PROXY_REASON_CONFLICT = "duplicate_mac_claims"
+    PROXY_REASON_NO_NEXT_HOP = "no_valid_next_hop"
+
+    def _proxy_arp_one(self, vni: int, address: str) -> dict[str, Any]:
+        """单个目标 IPv4 的代答判定；调用方必须持有 self._lock。
+
+        只对 ``ip_bindings`` 做精确 key 查找，不遍历任何绑定/MAC 明细。
+        判定口径：
+        - 无任何 MAC 声明该 IPv4            -> 泛洪（无绑定）
+        - 同 VNI 内 >=2 个 MAC 声明该 IPv4  -> 泛洪（地址冲突，哪怕只有一个可达）
+        - 唯一声明 MAC 没有有效下一跳        -> 泛洪（无有效下一跳）
+        - 唯一声明且存在合格下一跳           -> 代答，返回 MAC 与下一跳 VTEP
+        """
+        base: dict[str, Any] = {
+            "vni": vni,
+            "address": address,
+            "action": "flood",
+            "proxy_reply": False,
+            "reason_code": None,
+            "reason": None,
+            "mac": None,
+            "esi": None,
+            "claim_count": 0,
+            "claim_macs": [],
+            "next_hop_count": 0,
+            "next_hop_vteps": [],
+        }
+        claim_macs = sorted(self.ip_bindings.get((vni, address), set()))
+        base["claim_count"] = len(claim_macs)
+        base["claim_macs"] = claim_macs
+
+        if not claim_macs:
+            base["reason_code"] = self.PROXY_REASON_NO_BINDING
+            base["reason"] = "该 VNI 内没有任何 Type-2 声明此 IPv4，无法代答，需泛洪"
+            return base
+
+        if len(claim_macs) > 1:
+            base["reason_code"] = self.PROXY_REASON_CONFLICT
+            base["reason"] = (
+                "同一 VNI 内有多个 MAC 声明同一 IPv4（地址冲突），"
+                "即使只有一个声明当前可达也不得代答，需泛洪"
+            )
+            return base
+
+        mac = claim_macs[0]
+        t2 = self.macs[(vni, mac)]
+        esi = t2["esi"]
+        base["mac"] = mac
+        base["esi"] = esi
+        hops = sorted(self.eligible.get((esi, vni), set()))
+        base["next_hop_count"] = len(hops)
+        base["next_hop_vteps"] = [self._brief(a) for a in hops]
+        if not hops:
+            base["reason_code"] = self.PROXY_REASON_NO_NEXT_HOP
+            base["reason"] = (
+                "唯一声明该 IPv4 的 MAC 当前没有有效下一跳（两级 Type-1 未同时生效），"
+                "需泛洪"
+            )
+            return base
+
+        base["action"] = "proxy_reply"
+        base["proxy_reply"] = True
+        base["reason_code"] = "ok"
+        base["reason"] = "唯一 MAC 声明且存在有效下一跳，可代答"
+        return base
+
+    def batch_proxy_arp(self, queries: list[tuple[int, str]]) -> dict[str, Any]:
+        """按 (VNI, 目标 IPv4) 整批代答判定；整批读同一生效状态与版本号。"""
+        with self._lock:
+            version = self.version
+            results = [self._proxy_arp_one(vni, addr) for vni, addr in queries]
+            return {
+                "state_version": version,
+                "snapshot_consistent": True,
+                "query_count": len(results),
+                "proxy_reply_count": sum(1 for r in results if r["proxy_reply"]),
+                "flood_count": sum(1 for r in results if not r["proxy_reply"]),
                 "results": results,
             }
 

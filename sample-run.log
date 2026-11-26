@@ -25,19 +25,22 @@ HTTP 200
   "upserted": {
     "type1_segment": 4,
     "type1_vni": 5,
-    "type2_mac": 8
+    "type2_mac": 8,
+    "ipv4_bindings_added_or_changed": 7,
+    "ipv4_bindings_cleared": 0
   },
   "totals": {
     "vteps": 3,
     "type1_segment": 4,
     "type1_vni": 5,
     "type2_mac": 8,
+    "ipv4_bindings": 7,
     "withdrawals": 0
   }
 }
 
 ======================================================================
-## 1. 状态概览 / 计数
+## 1. 状态概览 / 计数（含 ipv4_bindings）
 curl -X GET "http://127.0.0.1:8000/api/v1/meta"
 ----------------------------------------------------------------------
 HTTP 200
@@ -45,12 +48,13 @@ HTTP 200
   "service": "evpn-mac-break-drill",
   "state_version": 1,
   "source": "remote-switch-dcgw01",
-  "loaded_at": "2026-11-26T04:20:08.133971+00:00",
+  "loaded_at": "2026-11-26T12:18:51.008655+00:00",
   "counts": {
     "vteps": 3,
     "type1_segment": 4,
     "type1_vni": 5,
     "type2_mac": 8,
+    "ipv4_bindings": 7,
     "withdrawals": 0
   }
 }
@@ -84,6 +88,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": "10.1.1.10",
       "next_hop_count": 2,
       "next_hop_vteps": [
         {
@@ -109,6 +114,7 @@ HTTP 200
         "address": "198.51.100.12",
         "name": "dc-leaf-02"
       },
+      "ipv4": "10.1.1.11",
       "next_hop_count": 2,
       "next_hop_vteps": [
         {
@@ -134,6 +140,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": null,
       "next_hop_count": 2,
       "next_hop_vteps": [
         {
@@ -159,6 +166,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": "10.2.2.10",
       "next_hop_count": 1,
       "next_hop_vteps": [
         {
@@ -179,6 +187,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": "10.2.2.99",
       "next_hop_count": 1,
       "next_hop_vteps": [
         {
@@ -207,6 +216,7 @@ HTTP 200
     "address": "198.51.100.12",
     "name": "dc-leaf-02"
   },
+  "ipv4": "10.1.1.11",
   "next_hop_count": 2,
   "next_hop_vteps": [
     {
@@ -223,7 +233,541 @@ HTTP 200
 }
 
 ======================================================================
-## 4. 撤回预演 dry_run（只算影响，不改状态）
+## 4. 【代理 ARP·撤回前】批查目标 IPv4：可代答 / 无绑定泛洪 / 无下一跳泛洪
+curl -X POST "http://127.0.0.1:8000/api/v1/proxy-arp/query" -H 'Content-Type: application/json' -d '{
+  "queries": [
+    {"vni": 10100, "address": "10.1.1.10"},
+    {"vni": 10100, "address": "10.1.1.11"},
+    {"vni": 10100, "address": "10.99.99.99"},
+    {"vni": 10300, "address": "10.3.3.10"},
+    {"vni": 10200, "address": "10.2.2.10"}
+  ]
+}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 1,
+  "snapshot_consistent": true,
+  "query_count": 5,
+  "proxy_reply_count": 3,
+  "flood_count": 2,
+  "results": [
+    {
+      "vni": 10100,
+      "address": "10.1.1.10",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:01"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "address": "10.1.1.11",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:02",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:02"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "address": "10.99.99.99",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "no_binding",
+      "reason": "该 VNI 内没有任何 Type-2 声明此 IPv4，无法代答，需泛洪",
+      "mac": null,
+      "esi": null,
+      "claim_count": 0,
+      "claim_macs": [],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    },
+    {
+      "vni": 10300,
+      "address": "10.3.3.10",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "no_valid_next_hop",
+      "reason": "唯一声明该 IPv4 的 MAC 当前没有有效下一跳（两级 Type-1 未同时生效），需泛洪",
+      "mac": "02:00:00:00:03:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:03:01"
+      ],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    },
+    {
+      "vni": 10200,
+      "address": "10.2.2.10",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:02:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:02:01"
+      ],
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+## 4b. 代理 ARP 简写 {vni, ips:[...]}（整批同快照）
+curl -X POST "http://127.0.0.1:8000/api/v1/proxy-arp/query" -H 'Content-Type: application/json' -d '{"vni": 10100, "ips": ["10.1.1.10", "10.1.1.20", "10.1.1.21"]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 1,
+  "snapshot_consistent": true,
+  "query_count": 3,
+  "proxy_reply_count": 3,
+  "flood_count": 0,
+  "results": [
+    {
+      "vni": 10100,
+      "address": "10.1.1.10",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:01"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "address": "10.1.1.20",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:04:01",
+      "esi": "00:22:22:22:22:22:22:22:22:02",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:04:01"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        },
+        {
+          "id": "leaf3",
+          "address": "198.51.100.13",
+          "name": "dc-leaf-03"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "address": "10.1.1.21",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:04:02",
+      "esi": "00:22:22:22:22:22:22:22:22:02",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:04:02"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        },
+        {
+          "id": "leaf3",
+          "address": "198.51.100.13",
+          "name": "dc-leaf-03"
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+## 5. 【制造冲突】merge 一条同址异 MAC 的 Type-2（合法状态，代答时判冲突）
+curl -X POST "http://127.0.0.1:8000/api/v1/advertisements/import" -H 'Content-Type: application/json' -d '{
+  "mode": "merge",
+  "type2_mac": [
+    {"vni": 10100, "mac": "02:00:00:00:01:03",
+     "esi": "00:11:11:11:11:11:11:11:11:01", "vtep": "leaf1", "ipv4": "10.1.1.10"}
+  ]
+}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "mode": "merge",
+  "source": "remote-switch-dcgw01",
+  "state_version": 2,
+  "received": {
+    "vteps": 0,
+    "type1_total": 0,
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1
+  },
+  "upserted": {
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1,
+    "ipv4_bindings_added_or_changed": 1,
+    "ipv4_bindings_cleared": 0
+  },
+  "totals": {
+    "vteps": 3,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8,
+    "ipv4_bindings": 8,
+    "withdrawals": 0
+  }
+}
+
+======================================================================
+## 5b. 冲突地址的代理 ARP：两个 MAC 声明 -> 必须泛洪（duplicate_mac_claims）
+curl -X POST "http://127.0.0.1:8000/api/v1/proxy-arp/query" -H 'Content-Type: application/json' -d '{"queries": [{"vni": 10100, "address": "10.1.1.10"}]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 2,
+  "snapshot_consistent": true,
+  "query_count": 1,
+  "proxy_reply_count": 0,
+  "flood_count": 1,
+  "results": [
+    {
+      "vni": 10100,
+      "address": "10.1.1.10",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "duplicate_mac_claims",
+      "reason": "同一 VNI 内有多个 MAC 声明同一 IPv4（地址冲突），即使只有一个声明当前可达也不得代答，需泛洪",
+      "mac": null,
+      "esi": null,
+      "claim_count": 2,
+      "claim_macs": [
+        "02:00:00:00:01:01",
+        "02:00:00:00:01:03"
+      ],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    }
+  ]
+}
+
+======================================================================
+## 6. 【冲突解除】把第二个声明改到 10.1.1.30（按导入顺序更新绑定）
+curl -X POST "http://127.0.0.1:8000/api/v1/advertisements/import" -H 'Content-Type: application/json' -d '{
+  "mode": "merge",
+  "type2_mac": [
+    {"vni": 10100, "mac": "02:00:00:00:01:03",
+     "esi": "00:11:11:11:11:11:11:11:11:01", "vtep": "leaf1", "ipv4": "10.1.1.30"}
+  ]
+}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "mode": "merge",
+  "source": "remote-switch-dcgw01",
+  "state_version": 3,
+  "received": {
+    "vteps": 0,
+    "type1_total": 0,
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1
+  },
+  "upserted": {
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1,
+    "ipv4_bindings_added_or_changed": 1,
+    "ipv4_bindings_cleared": 0
+  },
+  "totals": {
+    "vteps": 3,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8,
+    "ipv4_bindings": 8,
+    "withdrawals": 0
+  }
+}
+
+======================================================================
+## 6b. 解除后再查：10.1.1.10 与 10.1.1.30 都恢复可代答
+curl -X POST "http://127.0.0.1:8000/api/v1/proxy-arp/query" -H 'Content-Type: application/json' -d '{"queries": [
+      {"vni": 10100, "address": "10.1.1.10"},
+      {"vni": 10100, "address": "10.1.1.30"}]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 3,
+  "snapshot_consistent": true,
+  "query_count": 2,
+  "proxy_reply_count": 2,
+  "flood_count": 0,
+  "results": [
+    {
+      "vni": 10100,
+      "address": "10.1.1.10",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:01"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10100,
+      "address": "10.1.1.30",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:03",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:03"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+## 6c. merge 省略 ipv4（沿用 10.1.1.30）；再显式 null 清除绑定
+curl -X POST "http://127.0.0.1:8000/api/v1/advertisements/import" -H 'Content-Type: application/json' -d '{"mode": "merge", "type2_mac": [
+      {"vni": 10100, "mac": "02:00:00:00:01:03",
+       "esi": "00:11:11:11:11:11:11:11:11:01", "vtep": "leaf1"}]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "mode": "merge",
+  "source": "remote-switch-dcgw01",
+  "state_version": 4,
+  "received": {
+    "vteps": 0,
+    "type1_total": 0,
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1
+  },
+  "upserted": {
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1,
+    "ipv4_bindings_added_or_changed": 0,
+    "ipv4_bindings_cleared": 0
+  },
+  "totals": {
+    "vteps": 3,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8,
+    "ipv4_bindings": 8,
+    "withdrawals": 0
+  }
+}
+
+======================================================================
+## 6d. 显式 ipv4:null 清除 02:..:01:03 的绑定（清除后该地址无绑定→泛洪）
+curl -X POST "http://127.0.0.1:8000/api/v1/advertisements/import" -H 'Content-Type: application/json' -d '{"mode": "merge", "type2_mac": [
+      {"vni": 10100, "mac": "02:00:00:00:01:03",
+       "esi": "00:11:11:11:11:11:11:11:11:01", "vtep": "leaf1", "ipv4": null}]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "mode": "merge",
+  "source": "remote-switch-dcgw01",
+  "state_version": 5,
+  "received": {
+    "vteps": 0,
+    "type1_total": 0,
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1
+  },
+  "upserted": {
+    "type1_segment": 0,
+    "type1_vni": 0,
+    "type2_mac": 1,
+    "ipv4_bindings_added_or_changed": 0,
+    "ipv4_bindings_cleared": 1
+  },
+  "totals": {
+    "vteps": 3,
+    "type1_segment": 4,
+    "type1_vni": 5,
+    "type2_mac": 8,
+    "ipv4_bindings": 7,
+    "withdrawals": 0
+  }
+}
+
+======================================================================
+## 6e. 复核：10.1.1.30 已无绑定（no_binding），10.1.1.10 仍可代答
+curl -X POST "http://127.0.0.1:8000/api/v1/proxy-arp/query" -H 'Content-Type: application/json' -d '{"queries": [
+      {"vni": 10100, "address": "10.1.1.30"},
+      {"vni": 10100, "address": "10.1.1.10"}]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 5,
+  "snapshot_consistent": true,
+  "query_count": 2,
+  "proxy_reply_count": 1,
+  "flood_count": 1,
+  "results": [
+    {
+      "vni": 10100,
+      "address": "10.1.1.30",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "no_binding",
+      "reason": "该 VNI 内没有任何 Type-2 声明此 IPv4，无法代答，需泛洪",
+      "mac": null,
+      "esi": null,
+      "claim_count": 0,
+      "claim_macs": [],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    },
+    {
+      "vni": 10100,
+      "address": "10.1.1.10",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:01"
+      ],
+      "next_hop_count": 2,
+      "next_hop_vteps": [
+        {
+          "id": "leaf1",
+          "address": "198.51.100.11",
+          "name": "dc-leaf-01"
+        },
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    }
+  ]
+}
+
+======================================================================
+## 7. 撤回预演 dry_run（只算影响，不改状态）
 curl -X POST "http://127.0.0.1:8000/api/v1/withdrawals/segment" -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1","dry_run":true}'
 ----------------------------------------------------------------------
 HTTP 200
@@ -239,7 +783,7 @@ HTTP 200
   "would_change": true,
   "changed": false,
   "duplicate": false,
-  "state_version": 1,
+  "state_version": 5,
   "totals": {
     "vnis_in_scope": 3,
     "vnis_with_lost_macs": 2,
@@ -303,7 +847,7 @@ HTTP 200
 }
 
 ======================================================================
-## 5. 【撤回】leaf1 在 ES1 的段级 Type-1，逐 VNI 报影响
+## 8. 【撤回】leaf1 在 ES1 的段级 Type-1，逐 VNI 报影响（不扫 MAC/IP 明细）
 curl -X POST "http://127.0.0.1:8000/api/v1/withdrawals/segment" -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1"}'
 ----------------------------------------------------------------------
 HTTP 200
@@ -318,9 +862,9 @@ HTTP 200
   "dry_run": false,
   "changed": true,
   "duplicate": false,
-  "state_version": 2,
+  "state_version": 6,
   "withdrawal_id": 1,
-  "withdrawn_at": "2026-11-26T04:20:08.359633+00:00",
+  "withdrawn_at": "2026-11-26T12:18:51.582489+00:00",
   "totals": {
     "vnis_in_scope": 3,
     "vnis_with_lost_macs": 2,
@@ -365,7 +909,7 @@ HTTP 200
 }
 
 ======================================================================
-## 6. 【撤回后】同一批查询：10100 剩 leaf2；10200 已无下一跳
+## 9. 【撤回后】下一跳批次：10100 剩 leaf2；10200 已无下一跳
 curl -X POST "http://127.0.0.1:8000/api/v1/next-hops/query" -H 'Content-Type: application/json' -d '{
   "queries": [
     {"vni": 10100, "mac": "02:00:00:00:01:01"},
@@ -378,7 +922,7 @@ curl -X POST "http://127.0.0.1:8000/api/v1/next-hops/query" -H 'Content-Type: ap
 ----------------------------------------------------------------------
 HTTP 200
 {
-  "state_version": 2,
+  "state_version": 6,
   "snapshot_consistent": true,
   "query_count": 5,
   "results": [
@@ -393,6 +937,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": "10.1.1.10",
       "next_hop_count": 1,
       "next_hop_vteps": [
         {
@@ -413,6 +958,7 @@ HTTP 200
         "address": "198.51.100.12",
         "name": "dc-leaf-02"
       },
+      "ipv4": "10.1.1.11",
       "next_hop_count": 1,
       "next_hop_vteps": [
         {
@@ -433,6 +979,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": null,
       "next_hop_count": 1,
       "next_hop_vteps": [
         {
@@ -453,6 +1000,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": "10.2.2.10",
       "next_hop_count": 0,
       "next_hop_vteps": []
     },
@@ -467,6 +1015,7 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
+      "ipv4": "10.2.2.99",
       "next_hop_count": 0,
       "next_hop_vteps": []
     }
@@ -474,7 +1023,96 @@ HTTP 200
 }
 
 ======================================================================
-## 7. 【重复撤回】必须 changed=false 且计数全 0、版本不变
+## 10. 【代理 ARP·最后下一跳撤回】10.2.2.10 由可代答变为泛洪(no_valid_next_hop)；10.1.1.10 仍可代答(leaf2)
+curl -X POST "http://127.0.0.1:8000/api/v1/proxy-arp/query" -H 'Content-Type: application/json' -d '{"queries": [
+      {"vni": 10200, "address": "10.2.2.10"},
+      {"vni": 10200, "address": "10.2.2.99"},
+      {"vni": 10100, "address": "10.1.1.10"},
+      {"vni": 10300, "address": "10.3.3.10"}]}'
+----------------------------------------------------------------------
+HTTP 200
+{
+  "state_version": 6,
+  "snapshot_consistent": true,
+  "query_count": 4,
+  "proxy_reply_count": 1,
+  "flood_count": 3,
+  "results": [
+    {
+      "vni": 10200,
+      "address": "10.2.2.10",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "no_valid_next_hop",
+      "reason": "唯一声明该 IPv4 的 MAC 当前没有有效下一跳（两级 Type-1 未同时生效），需泛洪",
+      "mac": "02:00:00:00:02:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:02:01"
+      ],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    },
+    {
+      "vni": 10200,
+      "address": "10.2.2.99",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "no_valid_next_hop",
+      "reason": "唯一声明该 IPv4 的 MAC 当前没有有效下一跳（两级 Type-1 未同时生效），需泛洪",
+      "mac": "02:00:00:00:02:02",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:02:02"
+      ],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    },
+    {
+      "vni": 10100,
+      "address": "10.1.1.10",
+      "action": "proxy_reply",
+      "proxy_reply": true,
+      "reason_code": "ok",
+      "reason": "唯一 MAC 声明且存在有效下一跳，可代答",
+      "mac": "02:00:00:00:01:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:01:01"
+      ],
+      "next_hop_count": 1,
+      "next_hop_vteps": [
+        {
+          "id": "leaf2",
+          "address": "198.51.100.12",
+          "name": "dc-leaf-02"
+        }
+      ]
+    },
+    {
+      "vni": 10300,
+      "address": "10.3.3.10",
+      "action": "flood",
+      "proxy_reply": false,
+      "reason_code": "no_valid_next_hop",
+      "reason": "唯一声明该 IPv4 的 MAC 当前没有有效下一跳（两级 Type-1 未同时生效），需泛洪",
+      "mac": "02:00:00:00:03:01",
+      "esi": "00:11:11:11:11:11:11:11:11:01",
+      "claim_count": 1,
+      "claim_macs": [
+        "02:00:00:00:03:01"
+      ],
+      "next_hop_count": 0,
+      "next_hop_vteps": []
+    }
+  ]
+}
+
+======================================================================
+## 11. 【重复撤回】必须 changed=false 且计数全 0、版本不变
 curl -X POST "http://127.0.0.1:8000/api/v1/withdrawals/segment" -H 'Content-Type: application/json' -d '{"esi":"00:11:11:11:11:11:11:11:11:01","vtep":"leaf1"}'
 ----------------------------------------------------------------------
 HTTP 200
@@ -490,7 +1128,7 @@ HTTP 200
   "changed": false,
   "duplicate": true,
   "message": "该段级通告此前已撤回，重复撤回不产生变化",
-  "state_version": 2,
+  "state_version": 6,
   "totals": {
     "vnis_in_scope": 3,
     "vnis_with_lost_macs": 0,
@@ -535,12 +1173,12 @@ HTTP 200
 }
 
 ======================================================================
-## 8. VNI 汇总（当前无下一跳 MAC 数）
+## 12. VNI 汇总（当前无下一跳 MAC 数）
 curl -X GET "http://127.0.0.1:8000/api/v1/vnis/summary"
 ----------------------------------------------------------------------
 HTTP 200
 {
-  "state_version": 2,
+  "state_version": 6,
   "vnis": [
     {
       "vni": 10100,
@@ -615,12 +1253,12 @@ HTTP 200
 }
 
 ======================================================================
-## 9. 撤回审计（只有一次真实撤回）
+## 13. 撤回审计（只有一次真实撤回）
 curl -X GET "http://127.0.0.1:8000/api/v1/withdrawals"
 ----------------------------------------------------------------------
 HTTP 200
 {
-  "state_version": 2,
+  "state_version": 6,
   "count": 1,
   "withdrawals": [
     {
@@ -632,8 +1270,8 @@ HTTP 200
         "address": "198.51.100.11",
         "name": "dc-leaf-01"
       },
-      "withdrawn_at": "2026-11-26T04:20:08.359633+00:00",
-      "state_version": 2,
+      "withdrawn_at": "2026-11-26T12:18:51.582489+00:00",
+      "state_version": 6,
       "totals": {
         "vnis_in_scope": 3,
         "vnis_with_lost_macs": 2,

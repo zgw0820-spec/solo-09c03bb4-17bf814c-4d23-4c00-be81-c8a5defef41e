@@ -12,7 +12,7 @@ from pydantic import (
     model_validator,
 )
 
-from .norm import normalize_esi, normalize_mac, normalize_vni
+from .norm import normalize_esi, normalize_ipv4, normalize_mac, normalize_vni
 
 # Type-1 级别别名 -> 规范名
 _LEVEL_ALIASES = {
@@ -83,7 +83,13 @@ class Type1In(BaseModel):
 
 
 class Type2In(BaseModel):
-    """Type-2 MAC/IP 通告：给出 (VNI, MAC) 唯一归属的 ESI。"""
+    """Type-2 MAC/IP 通告：给出 (VNI, MAC) 唯一归属的 ESI，可携带一个 IPv4。
+
+    - ``ipv4`` 省略（字段未出现）：merge 时沿用该 (VNI, MAC) 的旧 IPv4 绑定；
+    - ``ipv4`` 显式给地址：建立/更新 IPv4 -> MAC 绑定；
+    - ``ipv4`` 显式为 ``null``：清除该 MAC 已有的 IPv4 绑定。
+    是否“省略”用 ``model_fields_set`` 区分，不能只看值是否为 None。
+    """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -95,6 +101,11 @@ class Type2In(BaseModel):
         validation_alias=AliasChoices(
             "vtep", "origin_vtep", "advertising_vtep", "next_hop"
         ),
+    )
+    ipv4: Optional[str] = Field(
+        default=None,
+        description="Type-2 携带的终端 IPv4；省略=merge 沿用旧绑定，null=清除",
+        validation_alias=AliasChoices("ipv4", "ip", "ip_address", "ipv4_address"),
     )
 
     @field_validator("mac")
@@ -111,6 +122,16 @@ class Type2In(BaseModel):
     @classmethod
     def _vni(cls, v: int) -> int:
         return normalize_vni(v)
+
+    @field_validator("ipv4")
+    @classmethod
+    def _ipv4(cls, v: Optional[str]) -> Optional[str]:
+        return None if v is None else normalize_ipv4(v)
+
+    @property
+    def ipv4_field_present(self) -> bool:
+        """请求体里是否显式出现了 ipv4（含显式 null；走别名也算）。"""
+        return "ipv4" in self.model_fields_set
 
 
 class ImportBatchIn(BaseModel):
@@ -201,5 +222,72 @@ class BatchNextHopsIn(BaseModel):
             merged.extend(MacQueryIn(vni=self.vni, mac=m) for m in self.macs)
         if not merged:
             raise ValueError("查询不能为空：提供 queries，或提供 vni + macs")
+        self.queries = merged
+        return self
+
+
+class ProxyArpQueryIn(BaseModel):
+    """单个代理 ARP 目标：某 VNI 内的一个目标 IPv4。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    vni: int
+    address: str = Field(
+        description="待代答的目标 IPv4",
+        validation_alias=AliasChoices("address", "ipv4", "ip", "target", "target_ip"),
+    )
+
+    @field_validator("vni")
+    @classmethod
+    def _vni(cls, v: int) -> int:
+        return normalize_vni(v)
+
+    @field_validator("address")
+    @classmethod
+    def _address(cls, v: str) -> str:
+        return normalize_ipv4(v)
+
+
+class ProxyArpBatchIn(BaseModel):
+    """值班员按 VNI 批查目标 IPv4 的代理 ARP 判定请求。
+
+    支持两种写法（可混用，按输入顺序返回）：
+    - ``queries``：每项 ``{vni, address}``，可跨多个 VNI；
+    - ``vni`` + ``addresses``：一次查同一 VNI 下多个目标 IPv4。
+    整批在同一把锁内读取同一生效状态与 state_version。
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    queries: Optional[list[ProxyArpQueryIn]] = None
+    vni: Optional[int] = None
+    addresses: Optional[list[str]] = Field(
+        default=None,
+        validation_alias=AliasChoices("addresses", "ips", "targets"),
+    )
+
+    @field_validator("vni")
+    @classmethod
+    def _vni(cls, v: Optional[int]) -> Optional[int]:
+        return None if v is None else normalize_vni(v)
+
+    @field_validator("addresses")
+    @classmethod
+    def _addresses(cls, v: Optional[list[str]]) -> Optional[list[str]]:
+        if v is None:
+            return None
+        return [normalize_ipv4(a) for a in v]
+
+    @model_validator(mode="after")
+    def _merge_forms(self) -> "ProxyArpBatchIn":
+        merged: list[ProxyArpQueryIn] = list(self.queries or [])
+        if self.vni is not None and self.addresses:
+            merged.extend(
+                ProxyArpQueryIn(vni=self.vni, address=a) for a in self.addresses
+            )
+        if not merged:
+            raise ValueError(
+                "查询不能为空：提供 queries，或提供 vni + addresses（ips）"
+            )
         self.queries = merged
         return self

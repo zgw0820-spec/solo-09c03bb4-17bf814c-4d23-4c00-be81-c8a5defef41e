@@ -10,7 +10,13 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
 from . import __version__
-from .models import BatchNextHopsIn, ImportBatchIn, RestoreSegmentIn, WithdrawSegmentIn
+from .models import (
+    BatchNextHopsIn,
+    ImportBatchIn,
+    ProxyArpBatchIn,
+    RestoreSegmentIn,
+    WithdrawSegmentIn,
+)
 from .store import ConflictError, EvpnStore, NotFoundError
 from .norm import NormalizeError
 
@@ -37,11 +43,14 @@ app = FastAPI(
     title="EVPN MAC 断路演练服务",
     description=(
         "导入远端交换机看到的 all-active EVPN Type-1/Type-2 通告，"
-        "演算接入链路（段级 Type-1）撤回前后各 VNI 的 MAC 下一跳损失。\n\n"
-        "- Type-2 唯一确定 (VNI, MAC) 归属的 ESI\n"
+        "演算接入链路（段级 Type-1）撤回前后各 VNI 的 MAC 下一跳损失，"
+        "并对值班员按 VNI 批查的目标 IPv4 给出代理 ARP 代答/泛洪判定。\n\n"
+        "- Type-2 唯一确定 (VNI, MAC) 归属的 ESI，且最多携带一个 IPv4 地址\n"
         "- VTEP 必须同时有段级 + VNI 级 Type-1 才是该 ESI 下的下一跳\n"
-        "- 撤回段级通告不扫描 MAC 明细，重复撤回报零变化\n"
-        "- `/api/v1/next-hops/query` 整批读取同一生效快照"
+        "- 撤回段级通告不扫描 MAC 明细，也不扫描 IPv4 绑定，重复撤回报零变化\n"
+        "- `/api/v1/next-hops/query` 整批读取同一生效快照\n"
+        "- `/api/v1/proxy-arp/query` 按目标 IPv4 整批判定代答："
+        "多 MAC 声明同址即冲突，唯一声明且有有效下一跳才返回 MAC"
     ),
     version=__version__,
     lifespan=lifespan,
@@ -92,6 +101,7 @@ def root() -> dict[str, object]:
             "GET  /api/v1/withdrawals",
             "POST /api/v1/next-hops/query",
             "GET  /api/v1/next-hops",
+            "POST /api/v1/proxy-arp/query",
             "GET  /api/v1/macs",
             "GET  /api/v1/vnis/summary",
         ],
@@ -173,6 +183,19 @@ def get_next_hop(
     mac_n = normalize_mac(mac)
     result = store.batch_next_hops([(vni, mac_n)])
     return result["results"][0]  # type: ignore[index]
+
+
+# --------------------------------------------------------------- proxy ARP
+@app.post("/api/v1/proxy-arp/query", tags=["proxy-arp"])
+def query_proxy_arp(batch_req: ProxyArpBatchIn) -> dict[str, object]:
+    """按 (VNI, 目标 IPv4) 批量判定代理 ARP；整批共享同一生效状态与版本号。
+
+    判定：同 VNI 内同一地址被多个 MAC 声明 -> 冲突泛洪；唯一声明且该 MAC
+    有有效下一跳 -> 返回 MAC 与下一跳供代答；其余一律泛洪并给出原因。
+    """
+    assert batch_req.queries is not None
+    pairs = [(q.vni, q.address) for q in batch_req.queries]
+    return store.batch_proxy_arp(pairs)
 
 
 @app.get("/api/v1/macs", tags=["next-hop"])
